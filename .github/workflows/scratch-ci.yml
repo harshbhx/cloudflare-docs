@@ -1,0 +1,101 @@
+name: Scratch CI
+# Runs the commands from ci.yml on a branch push. Fork only, never part of a PR.
+on:
+  push:
+    branches:
+      - "scratch/**"
+permissions:
+  contents: read
+jobs:
+  typos:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          fetch-depth: 1
+      - uses: crate-ci/typos@d43b6c087ac471e2ea7b8af622ff15f05c0c365b # v1.50.1
+        with:
+          files: src/content/docs src/content/partials src/content/changelog
+          config: ./_typos.toml
+  pre-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          fetch-depth: 1
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
+        with:
+          version: 11.28.2
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6
+        with:
+          node-version: 24.x
+          cache: pnpm
+      - name: Check for CRLF line endings
+        run: |
+          if git grep -Il $'\r'; then exit 1; fi
+      - run: pnpm install --frozen-lockfile
+      - name: Check
+        run: pnpm run check
+      - name: Lint
+        if: ${{ !cancelled() }}
+        run: pnpm run lint
+      - name: Format
+        if: ${{ !cancelled() }}
+        run: pnpm run format:check
+      - name: Redirects
+        if: ${{ !cancelled() }}
+        run: pnpm exec tsm bin/validate-redirects.ts
+      - name: Component docs
+        if: ${{ !cancelled() }}
+        run: pnpm exec tsx bin/check-component-docs.ts
+      - name: Tests
+        if: ${{ !cancelled() }}
+        run: pnpm run test:prebuild
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          fetch-depth: 1
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
+        with:
+          version: 11.28.2
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6
+        with:
+          node-version: 24.x
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NODE_OPTIONS: "--max-old-space-size=8192"
+          DEPLOYMENT_ENV: preview
+        run: pnpm run build:incremental:parallel
+      - name: Tests (Workers)
+        if: ${{ !cancelled() }}
+        run: pnpm run test:postbuild
+      - name: Internal links
+        if: ${{ !cancelled() }}
+        run: |
+          set +e
+          pnpm exec nimbus-docs lint --format json > "$RUNNER_TEMP/nimbus-lint.json"
+          export LINT_EXIT_CODE=$?
+          set -e
+          pnpm exec tsx bin/nimbus-lint-report.ts "$RUNNER_TEMP/nimbus-lint.json"
+      - name: Keep the two rendered pages
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/pages"
+          for p in tunnel/reference/run-parameters cloudflare-one/networks/connectors/cloudflare-tunnel/configure-tunnels/run-parameters; do
+            f="dist/$p/index.html"
+            ls -l "$f"
+            grep -c 'the default is <code>auto</code>' "$f"
+            grep -c 'maximum grace period is <code>3m</code>' "$f"
+            cp "$f" "$RUNNER_TEMP/pages/$(echo "$p" | tr / _).html"
+          done
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
+        if: ${{ !cancelled() }}
+        with:
+          name: rendered-run-parameters
+          path: ${{ runner.temp }}/pages
+          retention-days: 7
