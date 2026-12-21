@@ -1,0 +1,36 @@
+name: Scratch cloudflared checks
+# Prints defaults and limits from the release binaries. Fork only, never part of a PR.
+on:
+  push:
+    branches:
+      - scratch/cloudflared-checks
+permissions:
+  contents: read
+jobs:
+  defaults:
+    runs-on: ubuntu-latest
+    steps:
+      - name: edge-ip-version default and grace-period limit per release
+        run: |
+          secret=$(printf 'x%.0s' $(seq 32) | base64 -w0)
+          # Made-up token. Every run below exits before it connects anywhere.
+          token=$(printf '{"a":"%032d","t":"00000000-0000-4000-8000-000000000000","s":"%s"}' 0 "$secret" | base64 -w0)
+          try() {
+            code=0
+            timeout 30 "$@" 2>&1 | sed 's/^/    /' || code=$?
+            echo "    exit=${PIPESTATUS[0]:-$code}"
+          }
+          for v in 2026.3.0 2026.5.0 2026.12.2; do
+            bin="./cloudflared-$v"
+            curl -fsSL -o "$bin" "https://github.com/cloudflare/cloudflared/releases/download/$v/cloudflared-linux-amd64"
+            chmod +x "$bin"
+            echo "== $v"
+            "$bin" --version
+            "$bin" tunnel --help | grep -A1 -- '--edge-ip-version'
+            for g in 4m 3m1s; do
+              echo "  grace-period $g"
+              try "$bin" tunnel --no-autoupdate --protocol http2 --grace-period "$g" run --token "$token"
+            done
+            echo "  control: grace-period 3m with an invalid edge-ip-version"
+            try "$bin" tunnel --no-autoupdate --protocol http2 --grace-period 3m --edge-ip-version 5 run --token "$token"
+          done
